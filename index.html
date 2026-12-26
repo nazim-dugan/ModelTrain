@@ -18,11 +18,57 @@ input[type=text]{width:180px;background:#fff6e0;color:#7d1f2b;border:1px solid #
 <label>Add photos<input id="photos" type="file" accept="image/*" multiple hidden></label>
 <button id="download">Download</button>
 <input id="card" type="text" maxlength="80" aria-label="Postcard message" placeholder="Postcard message">
+<button id="music">Music off</button>
+<button id="album">Album</button>
 <button id="view">Top view</button>
 <button id="ride">Next train</button>
 <button id="snowBtn">Stop snow</button>
 <label>Speed <input id="speed" type="range" min="0" max="2.5" step="0.1" value="1"></label>
 </div>
+<script>
+/* music-box carols generated in the browser, so there is no audio file to load */
+(()=>{
+const tunes=[
+ [.27,'E E E:2 E E E:2 E G C D E:4 F F F F F E E E E D D E D:2 G:2 E E E:2 E E E:2 E G C D E:4 F F F F F E E E G G F D C:4'],
+ [.36,'G, C C:.5 D:.5 C:.5 B,:.5 A, A, A, D D:.5 E:.5 D:.5 C:.5 B, G, G, E E:.5 F:.5 E:.5 D:.5 C A, G,:.5 G,:.5 A, D B, C:2'],
+ [.5,'G:1.5 A:.5 G E:3 G:1.5 A:.5 G E:3 D\':2 D\' B:3 C\':2 C\' G:3 A:2 A C\':1.5 B:.5 A G:1.5 A:.5 G E:3 A:2 A C\':1.5 B:.5 A G:1.5 A:.5 G E:3 D\':2 D\' F\':1.5 D\':.5 B C\':3 E\':3 C\':1.5 G:.5 E G:1.5 F:.5 D C:5']
+];
+const semi={C:0,D:2,E:4,F:5,G:7,A:9,B:11},notes=[];
+for(const [beat,tune] of tunes){
+  for(const t of tune.split(' ')){
+    const [name,len=1]=t.split(':');
+    const n=semi[name[0]]+(name.includes("'")?12:0)-(name.includes(',')?12:0);
+    notes.push([523.25*2**(n/12),len*beat]);
+  }
+  notes.push([0,1.2]);
+}
+const btn=document.getElementById('music');
+let ctx,on=false,i=0,next=0;
+function ring(f,t,len){
+  for(const [mult,vol] of[[1,.12],[2,.03],[3,.012]]){
+    const o=ctx.createOscillator(),g=ctx.createGain();
+    o.frequency.value=f*mult;
+    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(vol,t+.01);g.gain.exponentialRampToValueAtTime(.001,t+len+.5);
+    o.connect(g).connect(ctx.destination);o.start(t);o.stop(t+len+.6);
+  }
+}
+setInterval(()=>{
+  if(!on||ctx.state!='running')return;
+  if(next<ctx.currentTime)next=ctx.currentTime+.05;
+  while(next<ctx.currentTime+.6){const [f,len]=notes[i++%notes.length];if(f)ring(f,next,len);next+=len}
+},150);
+function set(v){
+  on=v;btn.textContent=v?'Music off':'Music on';
+  if(v){ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();ctx.resume()}else if(ctx)ctx.suspend();
+}
+btn.onclick=()=>set(!(on&&ctx.state=='running')); /* if the browser is still blocking sound, a tap starts it */
+/* browsers only allow sound after a tap, so the first tap anywhere starts it */
+const first=e=>{removeEventListener('pointerup',first,true);if(e.target!==btn&&on)ctx.resume()};
+addEventListener('pointerup',first,true);
+set(true); /* on by default */
+document.addEventListener('visibilitychange',()=>{if(ctx&&on)document.hidden?ctx.suspend():ctx.resume()});
+})();
+</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
 const SOURCE='<!DOCTYPE html>\n'+document.documentElement.outerHTML; /* clean copy, taken before the scene is added */
@@ -466,7 +512,7 @@ $('download').onclick=()=>{
 };
 if(EMBEDDED.length)addPhotos(EMBEDDED);
 if(FINAL){ /* downloaded copy: only the speed slider, starting slower */
-  for(const c of $('bar').children)if(!c.contains($('speed'))&&c.id!='view')c.style.display='none';
+  for(const c of $('bar').children)if(!c.contains($('speed'))&&c.id!='view'&&c.id!='music'&&c.id!='album')c.style.display='none';
   $('speed').value=.5;
 }
 /* tap a photo billboard to see it full screen, tap again to close */
@@ -496,6 +542,24 @@ $('view').onclick=()=>{
   $('ride').textContent=ride<0?'Ride a train':ride<2?'Next train':'Back to overview';
 };
 $('ride').addEventListener('click',viewLabel);
+/* album: every photo in one scrollable grid, tap one to enlarge */
+$('album').onclick=()=>{
+  const sheet=document.createElement('div');
+  sheet.style.cssText='position:fixed;inset:0;z-index:4;background:#14233f;overflow:auto;padding:12px;box-sizing:border-box';
+  const close=document.createElement('button');close.textContent='Close album';
+  close.style.cssText='position:sticky;top:0;display:block;margin:0 auto 12px';
+  close.onclick=()=>sheet.remove();
+  const grid=document.createElement('div');
+  grid.style.cssText='display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px';
+  for(const src of photoData){
+    const img=document.createElement('img');img.src=src;img.alt='Photo';
+    img.style.cssText='width:100%;border:3px solid #e3b85c;border-radius:6px;box-sizing:border-box';
+    img.onclick=()=>{viewer.src=src;viewer.style.display='block'};
+    grid.append(img);
+  }
+  if(!photoData.length)grid.textContent='No photos yet. Add some first.';
+  sheet.append(close,grid);document.body.append(sheet);
+};
 $('snowBtn').onclick=e=>{snow.visible=!snow.visible;e.target.textContent=snow.visible?'Stop snow':'Let it snow'};
 const cols=[0xff5252,0xffd36b,0x5cff8a,0x6bb8ff];
 const clock=new THREE.Clock();let time=0;

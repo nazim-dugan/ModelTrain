@@ -1,674 +1,6 @@
 <!DOCTYPE html>
-<html lang="en"><head>
-<script>
-(function() {
-
-
-
-
-
-const realParent = window.parent;
-const downloadTarget = '/';
-const cryptoObj = window.crypto;
-const RealURL = URL;
-const realDecodeURIComponent = decodeURIComponent;
-const RealTextEncoder = TextEncoder;
-const realAtob = atob;
-const realHistory = window.history;
-const RealHashChangeEvent = window.HashChangeEvent;
-const realDispatchEvent = window.dispatchEvent.bind(window);
-
-
-const realFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
-const HTML_TO_IMAGE_SRC = "https://cdnjs.cloudflare.com/ajax/libs/html-to-image/1.11.13/html-to-image.min.js";
-const HTML_TO_IMAGE_INTEGRITY = "sha512-iZ2ORl595Wx6miw+GuadDet4WQbdSWS3JLMoNfY8cRGoEFy6oT3G9IbcrBeL6AfkgpA51ETt/faX6yLV+/gFJg==";
-let htmlToImageLoad = null;
-const loadHtmlToImage = () => {
-if (!htmlToImageLoad) {
-htmlToImageLoad = (realFetch
-? realFetch(HTML_TO_IMAGE_SRC, { integrity: HTML_TO_IMAGE_INTEGRITY, credentials: 'omit', referrerPolicy: 'no-referrer' })
-: Promise.reject(new Error('fetch unavailable'))
-)
-.then((res) => {
-if (!res.ok) throw new Error('html-to-image failed to load (' + res.status + ')');
-return res.text();
-})
-.then((source) => {
-
-
-const hidden = ['define', 'module', 'exports'].map((k) => {
-const entry = { k, own: Object.prototype.hasOwnProperty.call(window, k), v: window[k] };
-try { window[k] = undefined; } catch (e) {}
-return entry;
-});
-try {
-const el = document.createElement('script');
-el.text = source;
-(document.head || document.documentElement).appendChild(el);
-} finally {
-hidden.forEach(({ k, own, v }) => {
-try { if (own) { window[k] = v; } else { delete window[k]; } } catch (e) {}
-});
-}
-if (!window.htmlToImage) throw new Error('html-to-image unavailable after load');
-return window.htmlToImage;
-});
-
-htmlToImageLoad.catch(() => { htmlToImageLoad = null; });
-}
-return htmlToImageLoad;
-};
-
-
-
-
-const newRequestId =
-cryptoObj && typeof cryptoObj.randomUUID === "function"
-? function () { return cryptoObj.randomUUID(); }
-: function () { return Date.now() + "-" + Math.random(); };
-
-
-
-let callbacksMap = new Map();
-let streamControllers = new Map();
-
-window.claude = {
-complete: (prompt) => {
-return new Promise((resolve, reject) => {
-const id = newRequestId();
-callbacksMap.set(id, { resolve, reject });
-realParent.postMessage({ type: 'claudeComplete', id, prompt }, '*');
-});
-}
-};
-
-
-
-let storageReadsOut = 0;
-try { Object.defineProperty(window, '__storageReadsOut', { configurable: true, get: () => storageReadsOut }); } catch (e) {}
-window.storage = {
-get: (key, shared = false) => {
-return new Promise((resolve, reject) => {
-const id = newRequestId();
-callbacksMap.set(id, { resolve, reject });
-realParent.postMessage({ type: 'storageGet', id, key, shared }, '*');
-storageReadsOut += 1;
-});
-},
-set: (key, value, shared = false) => {
-return new Promise((resolve, reject) => {
-const id = newRequestId();
-callbacksMap.set(id, { resolve, reject });
-realParent.postMessage({ type: 'storageSet', id, key, value, shared }, '*');
-});
-},
-delete: (key, shared = false) => {
-return new Promise((resolve, reject) => {
-const id = newRequestId();
-callbacksMap.set(id, { resolve, reject });
-realParent.postMessage({ type: 'storageDelete', id, key, shared }, '*');
-});
-},
-list: (prefix, shared = false) => {
-return new Promise((resolve, reject) => {
-const id = newRequestId();
-callbacksMap.set(id, { resolve, reject });
-realParent.postMessage({ type: 'storageList', id, prefix, shared }, '*');
-storageReadsOut += 1;
-});
-}
-};
-
-
-const blobsByUrl = new Map();
-const realCreateObjectURL = URL.createObjectURL;
-const realRevokeObjectURL = URL.revokeObjectURL;
-const hasNoOrigin = window.origin === "null";
-URL.createObjectURL = (blob) => {
-const type = String(blob?.type);
-const url = !hasNoOrigin && /^image[/](png|jpe?g|gif|webp|avif|bmp|hei[cf])$/.test(type)
-? realCreateObjectURL(blob.slice(0, blob.size, type))
-: `blob-request://blob-${Date.now()}-${Math.random()}`;
-blobsByUrl.set(url, blob);
-return url;
-};
-URL.revokeObjectURL = (url) => {
-setTimeout(() => blobsByUrl.delete(url));
-realRevokeObjectURL(url);
-};
-
-
-window.fetch = (url, init = {}) => {
-return new Promise((resolve, reject) => {
-const id = newRequestId();
-const channelId = `fetch-${id}-${Date.now()}`;
-
-callbacksMap.set(id, { 
-resolve: (response) => {
-
-
-
-if (response.status === 204 || response.status === 205 || response.status === 304) {
-try {
-resolve(new Response(null, {
-status: response.status,
-statusText: response.statusText,
-headers: response.headers
-}));
-} catch (err) {
-
-reject(new TypeError(
-'Bridge fetch: unconstructable response (status ' + response.status + ')'
-));
-}
-return;
-}
-
-const stream = new ReadableStream({
-start(controller) {
-streamControllers.set(channelId, controller);
-},
-cancel() {
-streamControllers.delete(channelId);
-}
-});
-
-
-
-
-
-
-try {
-resolve(new Response(stream, {
-status: response.status,
-statusText: response.statusText,
-headers: response.headers
-}));
-} catch (err) {
-streamControllers.delete(channelId);
-reject(new TypeError(
-'Bridge fetch: unconstructable response (status ' + response.status + ')'
-));
-}
-},
-reject,
-channelId
-});
-
-realParent.postMessage({
-type: 'proxyFetch',
-id,
-url,
-init,
-channelId
-}, '*');
-});
-};
-
-let setOutOfSight = () => {};
-window.addEventListener('message', async (event) => {
-
-
-if (event.source !== realParent) return;
-if (event.data.type === 'outOfSight') {
-setOutOfSight(event.data.isOut === true);
-return;
-}
-if (event.data.type === 'takeScreenshot') {
-
-
-
-const screenshotNonce = event.data.nonce;
-const rootElement = document.getElementById('artifacts-component-root-html');
-if (!rootElement) {
-realParent.postMessage({
-type: 'screenshotError',
-nonce: screenshotNonce,
-error: new Error('Root element not found'),
-}, '*');
-return;
-}
-
-
-try {
-const htmlToImage = await loadHtmlToImage();
-
-
-const previewHeight = Math.ceil((rootElement.offsetWidth * 630) / 1200);
-const screenshot = await htmlToImage.toPng(rootElement, {
-...(rootElement.offsetHeight > previewHeight && {
-height: previewHeight,
-style: { height: window.getComputedStyle(rootElement).height, minHeight: '0', maxHeight: 'none' },
-}),
-imagePlaceholder:
-"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAA1JREFUGFdjePDgwX8ACOQDoNsk0PMAAAAASUVORK5CYII=",
-});
-realParent.postMessage({
-type: 'screenshotData',
-nonce: screenshotNonce,
-data: screenshot,
-}, '*');
-} catch (err) {
-realParent.postMessage({
-type: 'screenshotError',
-nonce: screenshotNonce,
-error: err instanceof Error ? err : new Error(String(err)),
-}, '*');
-}
-} else if (event.data.type === 'claudeComplete') {
-const callback = callbacksMap.get(event.data.id);
-if (!callback) return;
-if (event.data.error) {
-callback.reject(new Error(event.data.error));
-} else {
-callback.resolve(event.data.completion);
-}
-callbacksMap.delete(event.data.id);
-} else if (event.data.type === 'proxyFetchResponse') {
-const callback = callbacksMap.get(event.data.id);
-if (!callback) return;
-if (event.data.error) {
-callback.reject(new Error(event.data.error));
-callbacksMap.delete(event.data.id);
-} else {
-
-callback.resolve({
-status: event.data.status,
-statusText: event.data.statusText,
-headers: event.data.headers
-});
-
-if (!event.data.body) {
-callbacksMap.delete(event.data.id);
-}
-}
-} else if (event.data.type === 'proxyFetchStream') {
-
-const controller = streamControllers.get(event.data.channelId);
-if (controller) {
-if (event.data.error) {
-controller.error(new Error(event.data.error));
-streamControllers.delete(event.data.channelId);
-} else if (event.data.done) {
-controller.close();
-streamControllers.delete(event.data.channelId);
-
-const callback = Array.from(callbacksMap.entries()).find(
-([_, value]) => value.channelId === event.data.channelId
-);
-if (callback) {
-callbacksMap.delete(callback[0]);
-}
-} else if (event.data.chunk) {
-controller.enqueue(new Uint8Array(event.data.chunk));
-}
-}
-} else if (event.data.type === 'storageGet') {
-const callback = callbacksMap.get(event.data.id);
-if (!callback) return;
-storageReadsOut -= 1;
-if (event.data.error) {
-callback.reject(Object.assign(new Error(event.data.error), { code: event.data.code }));
-} else {
-callback.resolve(event.data.result);
-}
-callbacksMap.delete(event.data.id);
-} else if (event.data.type === 'storageSet') {
-const callback = callbacksMap.get(event.data.id);
-if (!callback) return;
-if (event.data.error) {
-callback.reject(new Error(event.data.error));
-} else {
-callback.resolve(event.data.result);
-}
-callbacksMap.delete(event.data.id);
-} else if (event.data.type === 'storageDelete') {
-const callback = callbacksMap.get(event.data.id);
-if (!callback) return;
-if (event.data.error) {
-callback.reject(new Error(event.data.error));
-} else {
-callback.resolve(event.data.result);
-}
-callbacksMap.delete(event.data.id);
-} else if (event.data.type === 'storageList') {
-const callback = callbacksMap.get(event.data.id);
-if (!callback) return;
-storageReadsOut -= 1;
-if (event.data.error) {
-callback.reject(new Error(event.data.error));
-} else {
-callback.resolve(event.data.result);
-}
-callbacksMap.delete(event.data.id);
-}
-});
-
-
-
-const resolvedHref = (linkEl) => {
-if (typeof linkEl.href === "string") return linkEl.href;
-const written = linkEl.href?.baseVal;
-
-if (!written || written.trim().startsWith("#")) return "";
-try {
-return new RealURL(written, linkEl.baseURI).href;
-} catch (error) {
-return written;
-}
-};
-
-
-
-const sameDocumentFragment = (linkEl) => {
-const written = linkEl.getAttribute("href")?.trim();
-if (!written?.startsWith("#") || document.querySelector("base[href]")) return null;
-return written.slice(1);
-};
-
-
-const focusFragmentTarget = (target, focusVisible) => {
-if (!document.hasFocus() || target === document.body) return;
-target.focus({ preventScroll: true, focusVisible });
-if (document.activeElement === target || target.hasAttribute("tabindex")) return;
-const takeBack = () => {
-if (document.activeElement === target) return;
-target.removeAttribute("tabindex");
-target.removeEventListener("blur", takeBack);
-};
-target.setAttribute("tabindex", "-1");
-target.addEventListener("blur", takeBack);
-target.focus({ preventScroll: true, focusVisible });
-takeBack();
-};
-
-
-const moveAddress = (fragment) => {
-const oldURL = window.location.href;
-const newURL = new RealURL("#" + fragment, oldURL).href;
-if (newURL === oldURL) return;
-try {
-realHistory.replaceState(realHistory.state, "", newURL);
-} catch (error) {
-
-return;
-}
-setTimeout(() => realDispatchEvent(new RealHashChangeEvent("hashchange", { oldURL, newURL })));
-};
-
-const scrollToFragment = (fragment, linkEl) => {
-let decoded = fragment;
-try {
-decoded = realDecodeURIComponent(fragment);
-} catch (error) {}
-let target = document.getElementById(fragment) ?? document.getElementById(decoded);
-for (const named of target ? [] : document.getElementsByName(decoded)) {
-if (named.localName === "a") {
-target = named;
-break;
-}
-}
-if (target) {
-target.scrollIntoView();
-focusFragmentTarget(target, linkEl.matches(":focus-visible"));
-} else if (decoded.toLowerCase() === "top") {
-window.scrollTo(0, 0);
-} else {
-return false;
-}
-return true;
-};
-
-
-const hexPair = /^[0-9a-f]{2}$/i;
-const dataUrlFile = (href) => {
-const hash = href.indexOf("#");
-const url = hash === -1 ? href : href.slice(0, hash);
-const comma = url.indexOf(",");
-if (comma === -1) return null;
-const header = url.slice(0, comma);
-const payload = url.slice(comma + 1);
-const mimeMatch = header.match(/data:([^;]+)/);
-const mimeType = mimeMatch ? mimeMatch[1] : "application/octet-stream";
-const declaredBase64 = header
-.split(";")
-.slice(1)
-.some((param) => param.trim().toLowerCase() === "base64");
-const type = mimeMatch ? mimeMatch[1].trim().toLowerCase() : "";
-const binaryType = type !== "" && !type.startsWith("text/");
-if (declaredBase64 || (binaryType && !payload.includes("%"))) {
-let binary = null;
-try {
-binary = realAtob(
-payload.replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))),
-);
-} catch (error) {
-if (declaredBase64) return null;
-}
-if (binary !== null) {
-const bytes = new Uint8Array(binary.length);
-for (let i = 0; i < binary.length; i++) {
-bytes[i] = binary.charCodeAt(i);
-}
-return { mimeType, data: bytes.buffer };
-}
-}
-const input = new RealTextEncoder().encode(payload);
-const bytes = new Uint8Array(input.length);
-let length = 0;
-for (let i = 0; i < input.length; i++) {
-if (input[i] === 0x25 && i + 2 < input.length) {
-const pair = String.fromCharCode(input[i + 1], input[i + 2]);
-if (hexPair.test(pair)) {
-bytes[length++] = parseInt(pair, 16);
-i += 2;
-continue;
-}
-}
-bytes[length++] = input[i];
-}
-return { mimeType, data: bytes.slice(0, length).buffer };
-};
-
-const onLinkClick = (event) => {
-
-if (typeof event.target?.closest !== "function") return;
-
-const linkEl = event.target.closest("a, area[href]");
-const href = linkEl && resolvedHref(linkEl);
-if (!href) return;
-
-const fragment = sameDocumentFragment(linkEl);
-if (fragment !== null) {
-const handledByArtifact = event.defaultPrevented;
-event.preventDefault();
-if (handledByArtifact || fragment === "") return;
-
-if (false && (event.isTrusted || document.hasFocus())) moveAddress(fragment);
-if (scrollToFragment(fragment, linkEl)) return;
-
-
-realParent.postMessage({ type: 'openExternal', href }, '*');
-return;
-}
-const filename = linkEl.getAttribute("download") ?? "";
-
-event.preventDefault();
-event.stopImmediatePropagation();
-followLink(href, filename);
-};
-
-const followLink = (href, filename) => {
-if (/^blob(-request)?:/.test(href)) {
-const blob = blobsByUrl.get(href);
-if (!blob) return;
-void blob.arrayBuffer().then((data) => {
-realParent.postMessage({
-type: "downloadFile",
-filename,
-data,
-mimeType: blob.type || "application/octet-stream",
-}, downloadTarget);
-});
-} else if (href.startsWith("data:")) {
-const file = dataUrlFile(href);
-if (!file) return;
-realParent.postMessage({
-type: "downloadFile",
-filename,
-data: file.data,
-mimeType: file.mimeType,
-}, downloadTarget);
-} else {
-let linkUrl;
-try {
-linkUrl = new URL(href);
-} catch (error) {
-return;
-}
-
-if (linkUrl.hostname === window.location.hostname) return;
-
-realParent.postMessage({
-type: 'openExternal',
-href,
-}, '*');
-}
-};
-window.addEventListener('click', onLinkClick);
-
-
-
-const RealAnchor = window.HTMLAnchorElement;
-const RealMouseEvent = window.MouseEvent;
-const anchorProto = RealAnchor?.prototype;
-const superProto = anchorProto && Object.getPrototypeOf(anchorProto);
-if (typeof RealAnchor === 'function' && typeof RealMouseEvent === 'function' && typeof superProto?.click === 'function' && typeof superProto?.dispatchEvent === 'function') {
-const onMissedClick = (event) => {
-if (!event.defaultPrevented) onLinkClick(event);
-};
-
-
-window.addEventListener('click', (event) => {
-const pressed = event.composedPath().find((el) => ['a', 'input', 'label', 'summary'].includes(el.localName));
-if (pressed instanceof RealAnchor && !pressed.isContentEditable && event instanceof RealMouseEvent && event.cancelable) setTimeout(() => {
-if (!event.defaultPrevented && pressed.matches('[download][href^="blob:"]')) followLink(pressed.href, pressed.download);
-});
-}, true);
-
-const listening = new WeakSet();
-const callHearingMissed = (anchor, bubbles, call) => {
-if (!(anchor instanceof RealAnchor) || !anchor.matches('[download], [href^="blob:"]') || (anchor.isConnected && bubbles) || listening.has(anchor)) {
-return call();
-}
-listening.add(anchor);
-anchor.addEventListener('click', onMissedClick);
-try {
-return call();
-} finally {
-listening.delete(anchor);
-anchor.removeEventListener('click', onMissedClick);
-}
-};
-anchorProto.click = function () {
-return callHearingMissed(this, true, () => superProto.click.call(this));
-};
-anchorProto.dispatchEvent = function (event) {
-const call = () => superProto.dispatchEvent.call(this, event);
-return event instanceof RealMouseEvent && event.type === 'click' ? callHearingMissed(this, event.bubbles, call) : call();
-};
-}
-
-const originalOpen = window.open;
-window.open = function (url) {
-realParent.postMessage({
-type: "openExternal",
-href: url,
-}, "*");
-};
-
-window.addEventListener('error', (event) => {
-realParent.postMessage({ type: 'console', message: 'Uncaught Error: ' + event.message }, '*');
-});
-const { failedLoadText, forwardConsole } = (() => {
-function failedLoadText(r){try{const t=r;if(t.isTrusted!==!0||t.type!=="error")return;const e=t.target,i=e.complete===!1||e.naturalWidth>0||e.error===null;if(e.nodeType!==1||i)return;const n=e.currentSrc!==e.src&&e.currentSrc||e.getAttribute("src")||e.getAttribute("href");return n?`Couldn\u2019t load ${n.length>200?n.slice(0,100)+"\u2026"+n.slice(-100):n}`:void 0}catch{return}}function forwardConsole(r,t){const e=String,i=o=>{try{return failedLoadText(o)??e(o??"")}catch{return"[object Object]"}},n=[["log",""],["error","Error: "],["warn","Warning: "]];for(const[o,s]of n){const u=r[o];r[o]=(...c)=>{u.apply(r,c),t(s+c.map(i).join(" "))}}}
-return { failedLoadText, forwardConsole };
-})();
-
-
-window.addEventListener('unhandledrejection', (event) => {
-
-const failedLoad = failedLoadText(event.reason);
-setTimeout(() => {
-if (event.defaultPrevented || document.readyState === 'loading' || !window.innerHeight) return;
-for (const el of document.querySelectorAll('body *')) {
-if (el.getBoundingClientRect().height > 0) return;
-}
-if (document.body?.innerText.trim()) return;
-realParent.postMessage({ type: 'console', message: 'Uncaught Error: ' + (event.reason?.message || failedLoad || event.reason) }, '*');
-}, 1000);
-});
-
-try {
-(() => {
-const u=URL;function guardAgainstLeaving(t,d,g){const{navigation:n}=t;if(t===t.top||!(n instanceof t.EventTarget&&"currentEntry"in n))return()=>{};const{document:o,navigator:s}=t,i="userAgentData"in s,v=i?/^about:/:/^(?!https?:|data:|blob:)/,c=a=>{const{canIntercept:f,destination:l,downloadRequest:h}=a;if(a.defaultPrevented||!a.cancelable||f||h!==null||v.test(l.url)||(a.preventDefault(),!o.hasFocus()||!i&&o.activeElement?.matches(":read-write")))return;const e=new u(l.url),r=new u(o.baseURI);e.protocol==="blob:"||e.origin!==r.origin?s.userActivation?.isActive!==!1&&d(e.href):i&&e.hash&&e.pathname+e.search===r.pathname+r.search&&g?.(e.hash.slice(1))};return n.addEventListener("navigate",c),()=>n.removeEventListener("navigate",c)}
-guardAgainstLeaving(window, (href) => followLink(href, ""), (fragment) => {
-if (false) moveAddress(fragment);
-scrollToFragment(fragment, document.activeElement ?? document.documentElement);
-});
-})();
-} catch (e) {}
-
-
-try {
-(() => {
-function hearStoppedLinkClicks(o,l){const i=Reflect.get(o.EventTarget.prototype,"addEventListener"),r=o.setTimeout.bind(o);o.addEventListener("click",t=>{const s=t.target.closest?.("a, area[href], input, label, select, summary, textarea");if(!s?.matches("a, area")||!(t.isTrusted||s.hasAttribute("download")))return;const a=t.composedPath(),n=a.slice(a.indexOf(s),-1),c=e=>{e===t&&t.cancelBubble&&!t.defaultPrevented&&l(t,s)};for(const e of n)i.call(e,"click",c);r(()=>{for(const e of n)e.removeEventListener("click",c)})},!0)}
-hearStoppedLinkClicks(window, (event, linkEl) => {
-
-const href = resolvedHref(linkEl);
-const elsewhere = /^(https?|blob-request|data):/.test(href) && !href.startsWith(new RealURL(linkEl.baseURI).origin + "/");
-if (elsewhere && !linkEl.isContentEditable) onLinkClick(event);
-});
-})();
-} catch (e) {}
-
-try {
-if (false) (() => {
-const z=/^(text|search|url|tel|email|password|number|date|month|week|time|datetime-local)$/;function sendSubmitEvents(o,x){const{document:d,SubmitEvent:K}=o,{apply:C,get:m,getPrototypeOf:D}=Reflect,{stringify:I}=JSON,{max:R}=Math,q=String,s=o.HTMLFormElement.prototype,V=o.Document.prototype,p=m(s,"requestSubmit");let M=!p;const u=d.createElement("form");if(u.addEventListener("submit",t=>{M=!0,t.preventDefault(),t.stopPropagation()}),d.documentElement.append(u),u.requestSubmit?.(),u.remove(),M)return()=>{};const k=o.setTimeout.bind(o),_=o.clearTimeout.bind(o),c=(t,e)=>m(s,e,t),E=new WeakSet,H=t=>/^(submit|image)$/.test(t.type),f=(t,e)=>{if(E.has(t)||!c(t,"isConnected"))return;const n=V.hasFocus.call(d)?"reportValidity":"checkValidity";E.add(t);const r=(c(t,"noValidate")||e?.formNoValidate||s[n].call(t))&&s.dispatchEvent.call(t,new K("submit",{bubbles:!0,cancelable:!0,submitter:e}));E.delete(t),r&&(e?.formMethod||c(t,"method"))==="dialog"&&s.closest.call(t,"dialog")?.close(e?.getAttribute("value")??void 0)},T=t=>t.composedPath().find(e=>e.tagName==="BUTTON"||e.tagName==="INPUT");let b=0,S=0;const O=t=>{b+=t.filter(({target:e,attributeName:n,oldValue:r})=>!n||s.getAttribute.call(e,n)!==r).length},g=new o.MutationObserver(O),h=t=>{O(g.takeRecords());const e=[...c(t,"elements")];return I([b,e.map(n=>[n.checked,q(n.value)])])},N=(t,e)=>{for(const n of[d,t.getRootNode()])g.observe(n,{subtree:!0,childList:!0,attributeOldValue:!0,characterData:!0});return _(S),S=k(()=>g.disconnect(),1e3),h(e)},v=()=>{b++};let L;const F=t=>{const e=T(t);L=t.type==="keydown"&&t.key==="Enter"&&e?.form?N(e,e.form):void 0},P=new WeakMap,W=t=>{const e=T(t);if(e?.form){const n=N(e,e.form);P.set(e,t.isTrusted&&!t.detail&&L||n)}},A=new WeakSet,y=o.EventTarget.prototype,U=Object.freeze({__proto__:null,apply(t,e,n){C(t,e,n),e&&n[0]==="click"&&A.add(e)}}),B=m(y,"addEventListener");y.addEventListener=new Proxy(B,U);const j=t=>{const e=x?.(t);return!!(e?e.onClick:t.onclick)},$=(t,e)=>{const n=t.composedPath(),r=R(n.indexOf(e.form),n.indexOf(e)+1),i=e.hasAttribute("type");return n.slice(0,r).some(l=>j(l)||!i&&A.has(l))},w=Object.entries({click:W,copy:v,DOMActivate:t=>{const e=T(t);t.isTrusted&&e?.form&&H(e)&&!e.matches(":disabled")&&!$(t,e)&&h(e.form)===P.get(e)&&f(e.form,e)},keydown:F,keypress:t=>{const e=t.composedPath()[0],{form:n}=e,r=a=>a.tagName==="INPUT"&&z.test(a.type);if(!t.isTrusted||t.key!=="Enter"||!n||!r(e))return;const i=e.getRootNode(),l=[...c(n,"elements"),...D(i).querySelectorAll.call(i,"input[type=image]")].filter(a=>a.form===n);if(l.filter(r).length===1&&!l.some(H)){const a=L;k(()=>{!t.defaultPrevented&&h(n)===a&&f(n,null)})}},keyup:F,focusin:v,submit:v});for(const[t,e]of w)o.addEventListener(t,e,!0);return s.requestSubmit=function(t){p.call(this,t),f(this,t??null)},()=>{for(const[t,e]of w)o.removeEventListener(t,e,!0);s.requestSubmit=p,y.addEventListener=B}}
-sendSubmitEvents(window);
-})();
-} catch (e) {}
-
-try {
-(() => {
-
-const { AbortController, getSelection, HTMLInputElement, InputEvent, Intl, navigator, setTimeout } = window;
-"use strict";var decimalComma=(()=>{var u=Object.defineProperty;var E=Object.getOwnPropertyDescriptor;var w=Object.getOwnPropertyNames;var h=Object.prototype.hasOwnProperty;var L=(n,e)=>{for(var t in e)u(n,t,{get:e[t],enumerable:!0})},I=(n,e,t,o)=>{if(e&&typeof e=="object"||typeof e=="function")for(let a of w(e))!h.call(n,a)&&a!==t&&u(n,a,{get:()=>e[a],enumerable:!(o=E(e,a))||o.enumerable});return n};var T=n=>I(u({},"__esModule",{value:!0}),n);var R={};L(R,{keepDecimalCommas:()=>D});function m(n={}){Object.assign(s,n),navigator.platform==="iPhone"?A():(navigator.userAgent.includes("; wv)")||k())&&C()}function k(){return/Android.* Chrome\//.test(navigator.userAgent)&&navigator.language.startsWith("es-")&&navigator.language!=="es-CR"}function A(){v(()=>!0);let n,e=!1;window.addEventListener("keydown",t=>{n=t.key===","&&!t.repeat?t:void 0,e=!1},!0),window.addEventListener("beforeinput",t=>{e=t.data===""},!0),window.addEventListener("keyup",t=>{let o=d(t);n&&e&&M(n,t)&&o?.inputMode==="decimal"&&f()&&g(o)},!0)}function C(){let n=()=>l(navigator.language)&&!l();v(n);let e;for(let t of["beforeinput","textInput"])window.addEventListener(t,o=>{e=d(o)?.value},!0),window.addEventListener(t,o=>{let a=d(o);o.data===","&&a&&(o.defaultPrevented||t==="textInput")&&a.matches(":focus")&&a.value===e&&n()&&f()&&x(a)&&(o.preventDefault(),g(a))})}function x(n){return["beforeinput","textInput"].every(e=>n.dispatchEvent(new InputEvent(e,{data:".",inputType:"insertText",bubbles:!0,cancelable:!0,composed:!0})))}function d(n){let[e]=n.composedPath();return e instanceof HTMLInputElement&&e.type==="number"&&e.inputMode!=="numeric"&&!/^\d+$/.test(e.step)?e:void 0}function M(n,e){return e.key===n.key&&e.target===n.target&&e.timeStamp-n.timeStamp<2}function g(n){let e=n.value;document.execCommand("insertText",!1,"."),/^-?\d+$/.test(e)&&n.value===e&&P(n)}function P(n){let e=new AbortController,t={signal:e.signal};n.addEventListener("keydown",()=>{e.abort(),getSelection()?.modify("move","forward","lineboundary")},t);for(let o of["pointerdown","blur"])n.addEventListener(o,()=>e.abort(),t)}function l(n){return 1.5.toLocaleString(n).includes(",")}var s={},c={};function f(n=1/0){let{timeZone:e}=new Intl.DateTimeFormat().resolvedOptions(),t=c[e]??(c[e]=K(e));for(let o=0;o<n&&!(e in s);o++){let{done:a,value:i}=t.next();a&&(s[e]=i)}return s[e]}function v(n){let e=!1,t=()=>{f(20)===void 0&&setTimeout(t)};for(let o of["focusin","keydown"])window.addEventListener(o,a=>{!e&&d(a)&&(e=!0,setTimeout(()=>{n()&&t()}))},!0)}function*K(n){let e=n.replace("Kyiv","Kiev").replace("Ho_Chi_Minh","Saigon").replace("Nuuk","Godthab").replace("Faroe","Faeroe").replace("Argentina/",""),t="ABCDEFGHIJKLMNOPQRSTUVWXYZ".split(""),o=navigator.languages.join().match(/\b[A-Z]{2}\b/g)??[];for(let a of[...o,...t.flatMap(i=>t.map(r=>i+r))]){let i=new Intl.Locale(`und-${a}`),r=i.getTimeZones?.()??[];if(r.includes(n)||r.includes(e)){let{language:b,region:p}=i.maximize();return l(p==="PY"?"es-PY":`${b}-${p}`)}yield}return!1}var y=!1;function D(){y||(y=!0,m({"Africa/Johannesburg":!1,"America/Costa_Rica":!1,"America/La_Paz":!1}))}return T(R);})();
-decimalComma.keepDecimalCommas();
-})();
-} catch (e) {}
-
-try {
-(() => {
-const m=1e3,b=Reflect.apply;function lacksWebgl(e,l=Object.getOwnPropertyDescriptor(e.HTMLCanvasElement.prototype,"getContext")?.value){if(typeof e.WebGLRenderingContext!="function")return!0;if(typeof l!="function")return!1;const u=e.document.createElement("canvas"),o=b(l,u,["webgl"])??b(l,u,["experimental-webgl"]);return o instanceof e.WebGLRenderingContext&&o.getExtension("WEBGL_lose_context")?.loseContext(),o===null}function watchWebgl(e,l){const u=e.setTimeout.bind(e),o=e.HTMLCanvasElement.prototype,i=Object.getOwnPropertyDescriptor(o,"getContext"),f=i?.value;if(!i||typeof f!="function")return()=>{};let s=!1,d=!1,p=!1,c=null;const g=new WeakSet,h=new WeakSet,C=t=>{const{width:n,height:r}=t.getBoundingClientRect();return t.isConnected&&t.ownerDocument===e.document&&n>0&&r>0},a=()=>{d||(d=p)},L=(t,n,r)=>{if(n!=="webgl"&&n!=="webgl2"&&n!=="experimental-webgl"){r&&h.add(t);return}if(r){c=!0;return}s||g.has(t)||(c??(c=!lacksWebgl(e,f)),!c&&(g.add(t),e.addEventListener("error",a),e.addEventListener("unhandledrejection",a),p=!0,u(()=>{p=!1},0),u(()=>{!s&&!h.has(t)&&(d||C(t))&&(s=!0,l())},1e3)))};return Object.defineProperty(o,"getContext",{...i,value:function(...n){const r=b(f,this,n);try{L(this,n[0],r!==null)}catch{}return r}}),()=>{s=!0,e.removeEventListener("error",a),e.removeEventListener("unhandledrejection",a),Object.defineProperty(o,"getContext",i)}}
-watchWebgl(window, () => realParent.postMessage({ type: 'webglUnavailable' }, '*'));
-})();
-} catch (e) {}
-
-        try {
-          (() => {
-            // A page may have a class Element of its own.
-            const { Element, HTMLElement, ShadowRoot } = window;
-            "use strict";var unusedEscape=(()=>{var s=Object.defineProperty;var h=Object.getOwnPropertyDescriptor;var w=Object.getOwnPropertyNames;var b=Object.prototype.hasOwnProperty;var g=(e,t)=>{for(var o in t)s(e,o,{get:t[o],enumerable:!0})},v=(e,t,o,r)=>{if(t&&typeof t=="object"||typeof t=="function")for(let n of w(t))!b.call(e,n)&&n!==o&&s(e,n,{get:()=>t[n],enumerable:!(r=h(t,n))||r.enumerable});return e};var _=e=>v(s({},"__esModule",{value:!0}),e);var L={};g(L,{watchUnusedEscape:()=>S});var T=/^(checkbox|radio|range|button|submit|reset|image)$/i;function d(e){return document.designMode==="on"?!0:A(e.composedPath()[0]??e.target)}function A(e){if(!(e instanceof Element))return!1;let t=e.closest("input,textarea,select");return t!==null&&!(t.tagName==="INPUT"&&T.test(t.getAttribute("type")??""))?!0:e instanceof HTMLElement&&e.isContentEditable}var N=/Mac/.test(navigator.platform);var q=Object.freeze({__frame_escape:!0,__fc_escape:!0});function x(e){return e instanceof HTMLElement&&e.popover!=="manual"}function P(e){return[document,...e.filter(t=>t instanceof ShadowRoot)]}function u(e){if(document.fullscreenElement)return!0;let t=P(e),o=()=>t.some(r=>r.querySelector("dialog:modal")!==null);try{return o()||t.some(r=>Array.from(r.querySelectorAll("[popover]:popover-open")).some(x))}catch{try{return o()}catch{return!1}}}function f(e){return R(e)&&!d(e)}function R(e){return!(e.defaultPrevented||e.repeat||e.isComposing||e.keyCode===229||e.ctrlKey||e.altKey||e.metaKey||e.shiftKey)}var a=new Set,m=new WeakSet,c={code:"",at:-1/0},M=10;typeof window<"u"&&(window.addEventListener("keydown",e=>{let{code:t,timeStamp:o}=e;(a.has(t)&&!e.metaKey||t===c.code&&o-c.at<M)&&m.add(e),a.add(t)},{capture:!0,passive:!0}),window.addEventListener("keyup",({code:e,key:t,timeStamp:o})=>{a.delete(e),c={code:e,at:o},t==="Meta"&&a.clear()},{capture:!0,passive:!0}),window.addEventListener("blur",()=>a.clear()));function p(e){return e.repeat||m.has(e)}var E=["keydown","keypress","keyup"];function S(e){let t=new WeakSet,o=EventTarget.prototype,r=Reflect.get(o,"addEventListener");r.call(window,"keydown",n=>{let i=n.composedPath();n instanceof KeyboardEvent&&n.key==="Escape"&&n.isTrusted&&!p(n)&&f(n)&&!u(i)&&!i.some(l=>t.has(l)||E.some(y=>Reflect.get(l,`on${y}`)))&&e()},!0),o.addEventListener=function(...n){let i=this??window;return E.includes(n[0])&&n[1]instanceof Object&&t.add(i),r.apply(i,n)}}return _(L);})();
-            unusedEscape.watchUnusedEscape(() => realParent.postMessage({ type: 'unusedEscape' }, '*'));
-          })();
-        } catch (e) {}
-
-
-forwardConsole(window.console, (line) => realParent.postMessage({ type: 'console', message: line }, '*'));
-})();
-</script>
-<style id="claude-scrollbar">@layer claude-scrollbar{*{scrollbar-width:thin}html{scrollbar-color:rgb(128 128 128 / 50%) transparent}}</style>
+<html lang="en">
+<head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Christmas Railway Village</title>
@@ -681,16 +13,62 @@ input{vertical-align:middle;width:90px;accent-color:#e3b85c}
 input[type=text]{width:180px;background:#fff6e0;color:#7d1f2b;border:1px solid #e3b85c;border-radius:20px;padding:8px 14px;font:16px Georgia,serif}
 </style>
 </head>
-<body id="artifacts-component-root-html">
+<body>
 <div id="bar">
-<label>Add photos<input id="photos" type="file" accept="image/*" multiple="" hidden=""></label>
+<label>Add photos<input id="photos" type="file" accept="image/*" multiple hidden></label>
 <button id="download">Download</button>
 <input id="card" type="text" maxlength="80" aria-label="Postcard message" placeholder="Postcard message">
+<button id="music">Music off</button>
+<button id="album">Album</button>
 <button id="view">Top view</button>
 <button id="ride">Next train</button>
 <button id="snowBtn">Stop snow</button>
 <label>Speed <input id="speed" type="range" min="0" max="2.5" step="0.1" value="1"></label>
 </div>
+<script>
+/* music-box carols generated in the browser, so there is no audio file to load */
+(()=>{
+const tunes=[
+ [.27,'E E E:2 E E E:2 E G C D E:4 F F F F F E E E E D D E D:2 G:2 E E E:2 E E E:2 E G C D E:4 F F F F F E E E G G F D C:4'],
+ [.36,'G, C C:.5 D:.5 C:.5 B,:.5 A, A, A, D D:.5 E:.5 D:.5 C:.5 B, G, G, E E:.5 F:.5 E:.5 D:.5 C A, G,:.5 G,:.5 A, D B, C:2'],
+ [.5,'G:1.5 A:.5 G E:3 G:1.5 A:.5 G E:3 D\':2 D\' B:3 C\':2 C\' G:3 A:2 A C\':1.5 B:.5 A G:1.5 A:.5 G E:3 A:2 A C\':1.5 B:.5 A G:1.5 A:.5 G E:3 D\':2 D\' F\':1.5 D\':.5 B C\':3 E\':3 C\':1.5 G:.5 E G:1.5 F:.5 D C:5']
+];
+const semi={C:0,D:2,E:4,F:5,G:7,A:9,B:11},notes=[];
+for(const [beat,tune] of tunes){
+  for(const t of tune.split(' ')){
+    const [name,len=1]=t.split(':');
+    const n=semi[name[0]]+(name.includes("'")?12:0)-(name.includes(',')?12:0);
+    notes.push([523.25*2**(n/12),len*beat]);
+  }
+  notes.push([0,1.2]);
+}
+const btn=document.getElementById('music');
+let ctx,on=false,i=0,next=0;
+function ring(f,t,len){
+  for(const [mult,vol] of[[1,.12],[2,.03],[3,.012]]){
+    const o=ctx.createOscillator(),g=ctx.createGain();
+    o.frequency.value=f*mult;
+    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(vol,t+.01);g.gain.exponentialRampToValueAtTime(.001,t+len+.5);
+    o.connect(g).connect(ctx.destination);o.start(t);o.stop(t+len+.6);
+  }
+}
+setInterval(()=>{
+  if(!on||ctx.state!='running')return;
+  if(next<ctx.currentTime)next=ctx.currentTime+.05;
+  while(next<ctx.currentTime+.6){const [f,len]=notes[i++%notes.length];if(f)ring(f,next,len);next+=len}
+},150);
+function set(v){
+  on=v;btn.textContent=v?'Music off':'Music on';
+  if(v){ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();ctx.resume()}else if(ctx)ctx.suspend();
+}
+btn.onclick=()=>set(!(on&&ctx.state=='running')); /* if the browser is still blocking sound, a tap starts it */
+/* browsers only allow sound after a tap, so the first tap anywhere starts it */
+const first=e=>{removeEventListener('pointerup',first,true);if(e.target!==btn&&on)ctx.resume()};
+addEventListener('pointerup',first,true);
+set(true); /* on by default */
+document.addEventListener('visibilitychange',()=>{if(ctx&&on)document.hidden?ctx.suspend():ctx.resume()});
+})();
+</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
 const SOURCE='<!DOCTYPE html>\n'+document.documentElement.outerHTML; /* clean copy, taken before the scene is added */
@@ -1134,7 +512,7 @@ $('download').onclick=()=>{
 };
 if(EMBEDDED.length)addPhotos(EMBEDDED);
 if(FINAL){ /* downloaded copy: only the speed slider, starting slower */
-  for(const c of $('bar').children)if(!c.contains($('speed'))&&c.id!='view')c.style.display='none';
+  for(const c of $('bar').children)if(!c.contains($('speed'))&&c.id!='view'&&c.id!='music'&&c.id!='album')c.style.display='none';
   $('speed').value=.5;
 }
 /* tap a photo billboard to see it full screen, tap again to close */
@@ -1164,6 +542,24 @@ $('view').onclick=()=>{
   $('ride').textContent=ride<0?'Ride a train':ride<2?'Next train':'Back to overview';
 };
 $('ride').addEventListener('click',viewLabel);
+/* album: every photo in one scrollable grid, tap one to enlarge */
+$('album').onclick=()=>{
+  const sheet=document.createElement('div');
+  sheet.style.cssText='position:fixed;inset:0;z-index:4;background:#14233f;overflow:auto;padding:12px;box-sizing:border-box';
+  const close=document.createElement('button');close.textContent='Close album';
+  close.style.cssText='position:sticky;top:0;display:block;margin:0 auto 12px';
+  close.onclick=()=>sheet.remove();
+  const grid=document.createElement('div');
+  grid.style.cssText='display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px';
+  for(const src of photoData){
+    const img=document.createElement('img');img.src=src;img.alt='Photo';
+    img.style.cssText='width:100%;border:3px solid #e3b85c;border-radius:6px;box-sizing:border-box';
+    img.onclick=()=>{viewer.src=src;viewer.style.display='block'};
+    grid.append(img);
+  }
+  if(!photoData.length)grid.textContent='No photos yet. Add some first.';
+  sheet.append(close,grid);document.body.append(sheet);
+};
 $('snowBtn').onclick=e=>{snow.visible=!snow.visible;e.target.textContent=snow.visible?'Stop snow':'Let it snow'};
 const cols=[0xff5252,0xffd36b,0x5cff8a,0x6bb8ff];
 const clock=new THREE.Clock();let time=0;
@@ -1181,4 +577,6 @@ const clock=new THREE.Clock();let time=0;
     cam.lookAt(cam.position.clone().add(V(Math.sin(a)*Math.cos(p),Math.sin(p),Math.cos(a)*Math.cos(p))))}
   ren.render(scene,cam);
 })();
-</script></body></html>
+</script>
+</body>
+</html>
